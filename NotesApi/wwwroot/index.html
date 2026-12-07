@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Заметки</title>
+  <style>
+    /* Размер элемента включает padding и border - проще считать ширину. */
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: Arial, sans-serif; background: #f4f6f8; color: #222; }
+    /* Центральная колонка: ограничиваем ширину и центрируем на большом экране. */
+    .container { max-width: 700px; margin: 0 auto; padding: 16px; }
+    h1 { margin: 0 0 4px; }
+    .links a { color: #1976d2; font-size: 14px; }
+
+    /* Белые карточки для формы и списка. */
+    .card { background: #fff; border-radius: 8px; padding: 16px; margin-top: 16px; box-shadow: 0 1px 3px rgba(0,0,0,.15); }
+    label { display: block; margin: 10px 0 4px; font-weight: bold; font-size: 14px; }
+    input[type=text], textarea, select { width: 100%; padding: 10px; border: 1px solid #ccc; border-radius: 6px; font: inherit; }
+    textarea { min-height: 80px; resize: vertical; }
+    .check { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+    .check label { margin: 0; }
+
+    /* Общий вид кнопок и цвета по назначению. */
+    .btn { border: none; padding: 8px 14px; border-radius: 6px; color: #fff; cursor: pointer; font: inherit; }
+    .btn-primary { background: #1976d2; }
+    .btn-gray { background: #757575; }
+    .btn-warn { background: #f9a825; }
+    .btn-danger { background: #d32f2f; }
+    .row { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+
+    /* Место для сообщения об ошибке валидации (красным). */
+    .error { color: #d32f2f; margin: 10px 0 0; min-height: 20px; }
+
+    .list-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .list-head select { width: auto; }
+
+    /* Карточка одной заметки; закреплённая выделяется жёлтым. */
+    .note { border-left: 4px solid #ccc; background: #fafafa; padding: 12px; margin-top: 10px; border-radius: 6px; }
+    .note.pinned { border-left-color: #f9a825; background: #fffde7; }
+    .note h3 { margin: 0 0 6px; }
+    .note p { margin: 0 0 8px; white-space: pre-wrap; word-break: break-word; }
+    .note small { color: #777; }
+    .empty { color: #777; margin-top: 10px; }
+
+    /* Адаптивность: на телефоне уменьшаем отступы. */
+    @media (max-width: 480px) {
+      .container { padding: 10px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>Мои заметки</h1>
+    <div class="links"><a href="/swagger" target="_blank">Открыть Swagger</a></div>
+
+    <!-- Форма добавления / редактирования -->
+    <div class="card">
+      <h2 id="formTitle">Новая заметка</h2>
+      <form id="noteForm">
+        <label for="title">Заголовок (до 100 символов)</label>
+        <input type="text" id="title" maxlength="200" placeholder="Введите заголовок">
+
+        <label for="content">Текст заметки</label>
+        <textarea id="content" placeholder="Введите текст"></textarea>
+
+        <div class="check">
+          <input type="checkbox" id="pinned">
+          <label for="pinned">Закрепить</label>
+        </div>
+
+        <p class="error" id="error"></p>
+
+        <div class="row">
+          <button type="submit" class="btn btn-primary" id="submitBtn">Добавить</button>
+          <button type="button" class="btn btn-gray" id="cancelBtn" hidden>Отмена</button>
+        </div>
+      </form>
+    </div>
+
+    <!-- Список заметок -->
+    <div class="card">
+      <div class="list-head">
+        <h2 id="counter">Заметки</h2>
+        <select id="filter">
+          <option value="all">Все</option>
+          <option value="pinned">Только закреплённые</option>
+        </select>
+      </div>
+      <div id="list"></div>
+    </div>
+  </div>
+
+  <script>
+    // Находим элементы страницы по id, чтобы с ними работать из кода.
+    const form = document.getElementById('noteForm'); // форма добавления/редактирования
+    const titleInput = document.getElementById('title');
+    const contentInput = document.getElementById('content');
+    const pinnedInput = document.getElementById('pinned');
+    const errorBox = document.getElementById('error');
+    const formTitle = document.getElementById('formTitle');
+    const submitBtn = document.getElementById('submitBtn');
+    const cancelBtn = document.getElementById('cancelBtn');
+    const filterSelect = document.getElementById('filter');
+    const counter = document.getElementById('counter');
+    const list = document.getElementById('list');
+
+    // Id заметки, которую сейчас редактируем. null = режим добавления новой заметки.
+    let editingId = null;
+
+    // Загружает заметки с сервера и показывает их. async позволяет использовать await.
+    async function loadNotes() {
+      // Если выбран фильтр "только закреплённые" - добавляем ?pinned=true, иначе берём все.
+      const url = filterSelect.value === 'pinned' ? '/notes?pinned=true' : '/notes';
+      const res = await fetch(url); // GET-запрос на сервер; await ждёт ответ
+      const notes = await res.json(); // превращаем JSON-ответ в массив объектов
+      render(notes); // рисуем заметки на странице
+    }
+
+    // Рисует список заметок. Данные ставим через textContent, а не innerHTML - так нельзя внедрить чужой HTML (защита от XSS).
+    function render(notes) {
+      list.innerHTML = ''; // очищаем старый список
+      counter.textContent = 'Заметки: ' + notes.length; // заголовок со счётчиком
+
+      // Если заметок нет - показываем подсказку и выходим.
+      if (notes.length === 0) {
+        const empty = document.createElement('p');
+        empty.className = 'empty';
+        empty.textContent = 'Заметок пока нет.';
+        list.appendChild(empty);
+        return;
+      }
+
+      // Для каждой заметки собираем карточку из элементов.
+      for (const n of notes) {
+        const box = document.createElement('div');
+        // Класс 'pinned' добавляется только закреплённым - для жёлтого выделения.
+        box.className = 'note' + (n.isPinned ? ' pinned' : '');
+
+        const h = document.createElement('h3');
+        // Заголовок; у закреплённой впереди значок.
+        h.textContent = (n.isPinned ? '📌 ' : '') + n.title;
+
+        const p = document.createElement('p');
+        p.textContent = n.content;
+
+        const date = document.createElement('small');
+        // Дата создания из UTC-строки сервера в локальном формате браузера.
+        date.textContent = new Date(n.createdAt).toLocaleString('ru-RU');
+
+        const row = document.createElement('div');
+        row.className = 'row';
+
+        const pinBtn = document.createElement('button');
+        pinBtn.className = 'btn btn-gray';
+        pinBtn.textContent = n.isPinned ? 'Открепить' : 'Закрепить';
+        pinBtn.onclick = () => togglePin(n); // клик - переключить закрепление
+
+        const editBtn = document.createElement('button');
+        editBtn.className = 'btn btn-warn';
+        editBtn.textContent = 'Изменить';
+        editBtn.onclick = () => startEdit(n); // клик - перейти в режим редактирования
+
+        const delBtn = document.createElement('button');
+        delBtn.className = 'btn btn-danger';
+        delBtn.textContent = 'Удалить';
+        delBtn.onclick = () => deleteNote(n.id); // клик - удалить заметку
+
+        row.append(pinBtn, editBtn, delBtn); // кладём кнопки в строку
+        box.append(h, p, date, row); // собираем карточку
+        list.appendChild(box); // добавляем карточку в список на странице
+      }
+    }
+
+    // Отправка формы: создаём новую заметку или сохраняем изменения.
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault(); // отменяем перезагрузку страницы при отправке формы
+      errorBox.textContent = '';
+
+      // Данные формы в виде объекта; имена полей соответствуют NoteRequest на сервере.
+      const body = {
+        title: titleInput.value,
+        content: contentInput.value,
+        isPinned: pinnedInput.checked
+      };
+
+      // Если редактируем - PUT на /notes/{id}, иначе POST на /notes.
+      const res = await fetch(editingId ? '/notes/' + editingId : '/notes', {
+        method: editingId ? 'PUT' : 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      });
+
+      // res.ok = false при кодах 4xx/5xx. Например, 400 если заголовок пустой.
+      if (!res.ok) {
+        // Читаем JSON {"error": "..."}; catch нужен, если тело ответа не JSON.
+        const data = await res.json().catch(() => null);
+        // Показываем текст ошибки с сервера под формой.
+        errorBox.textContent = data && data.error ? data.error : 'Ошибка ' + res.status;
+        return; // при ошибке заметку не сохраняем и форму не очищаем
+      }
+
+      resetForm(); // успех - очищаем форму
+      loadNotes(); // и обновляем список
+    });
+
+    // Переводит форму в режим редактирования выбранной заметки.
+    function startEdit(n) {
+      editingId = n.id; // запоминаем, какую заметку правим
+      titleInput.value = n.title; // подставляем её данные в поля формы
+      contentInput.value = n.content;
+      pinnedInput.checked = n.isPinned;
+      formTitle.textContent = 'Редактирование заметки';
+      submitBtn.textContent = 'Сохранить';
+      cancelBtn.hidden = false; // показываем кнопку "Отмена"
+      // Плавно прокручиваем страницу к форме.
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    // Возвращает форму в режим добавления.
+    function resetForm() {
+      editingId = null;
+      form.reset(); // очищаем все поля
+      errorBox.textContent = '';
+      formTitle.textContent = 'Новая заметка';
+      submitBtn.textContent = 'Добавить';
+      cancelBtn.hidden = true; // прячем "Отмена"
+    }
+
+    // Закрепить/открепить: отправляем PUT с теми же данными, но с инвертированным isPinned.
+    async function togglePin(n) {
+      await fetch('/notes/' + n.id, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        // JSON.stringify превращает объект в строку JSON для тела запроса.
+        body: JSON.stringify({ title: n.title, content: n.content, isPinned: !n.isPinned })
+      });
+      loadNotes(); // обновляем список
+    }
+
+    // Удаление: DELETE /notes/{id}, ответ 204.
+    async function deleteNote(id) {
+      await fetch('/notes/' + id, { method: 'DELETE' });
+      if (editingId === id) resetForm(); // если удалили заметку, которую редактировали - сбрасываем форму
+      loadNotes();
+    }
+
+    // Подписываем кнопки и фильтр на события.
+    cancelBtn.addEventListener('click', resetForm); // "Отмена" - выйти из редактирования
+    filterSelect.addEventListener('change', loadNotes); // смена фильтра - перезагрузить список
+
+    loadNotes(); // при открытии страницы сразу показываем заметки
+  </script>
+</body>
+</html>
